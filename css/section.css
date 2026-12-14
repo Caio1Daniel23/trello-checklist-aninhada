@@ -348,9 +348,34 @@ body {
   color: var(--nc-danger-text);
 }
 
+/* Seta de recolher/expandir subitens: maior e com contraste de texto. */
 .nc-twisty {
   min-width: 22px;
-  font-size: 12px;
+  color: var(--nc-text);
+}
+
+.nc-twisty svg {
+  transition: transform 0.15s ease-out;
+}
+
+.nc-twisty.is-collapsed svg {
+  transform: rotate(-90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nc-twisty svg {
+    transition: none;
+  }
+}
+
+.nc-twisty:hover {
+  color: var(--nc-text);
+}
+
+/* Dica de bloqueio (só aparece quando alguém tenta marcar o pai antes dos subitens). */
+.nc-hint-blocked {
+  color: var(--nc-danger-text);
+  font-weight: 600;
 }
 
 .nc-actions {

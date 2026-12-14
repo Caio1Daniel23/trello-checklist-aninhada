@@ -34,6 +34,7 @@ const AUTOSAVE_WHILE_TYPING = false; // ver comentário no topo
 const UI_RESTORE_MAX_AGE_MS = 10_000; // foco/edição: só logo após o recarregamento
 const PENDING_MAX_AGE_MS = 120_000; // operações não gravadas
 const MESSAGE_TIMEOUT_MS = 8_000;
+const BLOCKED_HINT_MS = 4_000; // tempo que a dica "Conclua os subitens primeiro" fica visível
 
 const MESSAGES = {
   [T.ERR.EMPTY_TEXT]: 'O texto do item não pode ficar vazio.',
@@ -74,6 +75,26 @@ function h(tag, opts = {}, children = []) {
   if (opts.id != null) e.dataset.id = opts.id;
   for (const c of children) if (c) e.append(c);
   return e;
+}
+
+/** Ícone de seta (chevron para baixo); o CSS gira quando o item está recolhido. */
+function chevronIcon() {
+  const NS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', '16');
+  svg.setAttribute('height', '16');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const path = document.createElementNS(NS, 'path');
+  path.setAttribute('d', 'M4 6l4 4 4-4');
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '2');
+  path.setAttribute('stroke-linecap', 'round');
+  path.setAttribute('stroke-linejoin', 'round');
+  svg.append(path);
+  return svg;
 }
 
 function safeSessionStorage() {
@@ -120,6 +141,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     readOnly: canWrite ? null : 'perm', // null | 'perm' | 'version'
     editing: null, // { kind: 'item', id, draft, original } | { kind: 'new', parentId, index, draft }
     confirmId: null,
+    blockedFlash: null, // id do pai cuja dica de bloqueio está visível
     pasteOpen: false,
     pasteDraft: '',
     pending: [], // operações ainda não gravadas
@@ -138,6 +160,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
   let lastFocus = null; // { role, id }
   let restoreFocusSpec = null;
   let restoredMessage = null;
+  let blockedTimer = null;
   let destroyed = false;
 
   restoreSession();
@@ -219,6 +242,10 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     text: 'Enter edita o item; Espaço marca ou desmarca; setas para cima e para baixo navegam; Alt com setas move o item; Delete exclui.',
     attrs: { id: 'nc-tree-help' },
   });
+  els.srLive = h('span', {
+    cls: 'nc-visually-hidden',
+    attrs: { role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' },
+  });
   els.inputHelp = h('span', {
     cls: 'nc-visually-hidden',
     text: 'Enter salva e cria um item abaixo; Esc cancela; Tab vira subitem; Shift+Tab volta um nível.',
@@ -235,6 +262,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     els.footer,
     els.paste,
     els.treeHelp,
+    els.srLive,
     els.inputHelp
   );
 
@@ -395,6 +423,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     const hasKids = node.children.length > 0;
     const prog = T.childProgress(node);
     const blocked = !node.checked && !T.canCheck(node);
+    const flashing = blocked && state.blockedFlash === id;
     const ro = !!state.readOnly;
     const editingThis = !!(state.editing && state.editing.kind === 'item' && state.editing.id === id);
     const draftInside = !!(state.editing && state.editing.kind === 'new' && state.editing.parentId === id);
@@ -405,18 +434,21 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
 
     if (hasKids) {
       parts.push(
-        h('button', {
-          cls: 'nc-icon-btn nc-twisty',
-          role: 'twisty',
-          id,
-          text: expanded ? '▾' : '▸',
-          attrs: {
-            type: 'button',
-            'aria-expanded': String(expanded),
-            'aria-controls': groupId,
-            'aria-label': `${expanded ? 'Recolher' : 'Expandir'} subitens de ${num}`,
+        h(
+          'button',
+          {
+            cls: `nc-icon-btn nc-twisty${expanded ? '' : ' is-collapsed'}`,
+            role: 'twisty',
+            id,
+            attrs: {
+              type: 'button',
+              'aria-expanded': String(expanded),
+              'aria-controls': groupId,
+              'aria-label': `${expanded ? 'Recolher' : 'Expandir'} subitens de ${num}`,
+            },
           },
-        })
+          [chevronIcon()]
+        )
       );
     } else {
       parts.push(h('span', { cls: 'nc-twisty-spacer', attrs: { 'aria-hidden': 'true' } }));
@@ -436,7 +468,9 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
         'aria-describedby': hasKids ? `nc-h-${id}` : null,
         'aria-disabled': blocked || ro ? 'true' : null,
       },
-      props: { checked: node.checked, disabled: blocked || ro },
+      // Bloqueado pela regra 4.2: continua clicável (aria-disabled) para que a
+      // tentativa mostre a dica; somente leitura usa disabled nativo.
+      props: { checked: node.checked, disabled: ro },
     });
     parts.push(check);
 
@@ -486,8 +520,8 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     if (hasKids) {
       body.append(
         h('span', {
-          cls: `nc-hint${blocked ? ' nc-hint-blocked' : ''}${prog.done === prog.total ? ' nc-hint-done' : ''}`,
-          text: blocked ? blockedMessage(prog.done, prog.total) : `${prog.done}/${prog.total}`,
+          cls: `nc-hint${flashing ? ' nc-hint-blocked' : ''}${prog.done === prog.total ? ' nc-hint-done' : ''}`,
+          text: flashing ? blockedMessage(prog.done, prog.total) : `${prog.done}/${prog.total}`,
           attrs: { id: `nc-h-${id}` },
         })
       );
@@ -839,10 +873,34 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     focusEl(findEl('draft'));
   }
 
+  /**
+   * Mostra a dica "Conclua os subitens primeiro (x/y)" ao lado do item por alguns
+   * segundos (só quando alguém tenta marcar um pai com subitens pendentes).
+   */
+  function flashBlocked(id) {
+    const loc = T.locate(state.tree, id);
+    if (!loc) return;
+    const { done, total } = T.childProgress(loc.node);
+    clearTimeout(blockedTimer);
+    state.blockedFlash = id;
+    // Anúncio só para leitores de tela; na tela, a dica aparece ao lado do item.
+    els.srLive.textContent = '';
+    setTimeout(() => {
+      els.srLive.textContent = `${blockedMessage(done, total)}.`;
+    }, 30);
+    renderPreservingFocus();
+    blockedTimer = setTimeout(() => {
+      if (destroyed || state.blockedFlash !== id) return;
+      state.blockedFlash = null;
+      renderPreservingFocus();
+    }, BLOCKED_HINT_MS);
+  }
+
   function toggle(id, value) {
     const loc = T.locate(state.tree, id);
     if (!loc) return;
     const target = value == null ? !loc.node.checked : value;
+    if (target && !T.canCheck(loc.node)) return flashBlocked(id);
     dispatch({ type: 'toggle', id, value: target }, { immediate: true });
   }
 
@@ -1001,6 +1059,18 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     finishEditing();
     toggle(e.target.dataset.id, e.target.checked);
     renderPreservingFocus();
+  });
+
+  // Pai com subitens pendentes: o clique no checkbox é cancelado (não marca) e a
+  // dica aparece. Cancelar o clique impede o evento "change".
+  root.addEventListener('click', (e) => {
+    const cb = e.target;
+    if (!cb.dataset || cb.dataset.role !== 'check' || cb.getAttribute('aria-disabled') !== 'true') return;
+    e.preventDefault();
+    if (!state.readOnly) {
+      finishEditing();
+      flashBlocked(cb.dataset.id);
+    }
   });
 
   root.addEventListener('click', (e) => {
@@ -1214,6 +1284,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     if (resizeObserver) resizeObserver.disconnect();
     clearTimeout(saveTimer);
     clearTimeout(msgTimer);
+    clearTimeout(blockedTimer);
   }
 
   return { refresh, destroy, getState: () => state };
