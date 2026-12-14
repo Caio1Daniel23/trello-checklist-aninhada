@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Checklist aninhada — teste local</title>
+    <link rel="stylesheet" href="./css/section.css" />
+    <style>
+      /* Estilos apenas da bancada de teste (não vão para o Trello). */
+      body.dev {
+        margin: 0;
+        padding: 16px;
+        background: #f1f2f4;
+        font: 14px/20px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        color: #172b4d;
+      }
+      .dev-layout { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+      .dev-card { background: #fff; border-radius: 8px; padding: 12px; box-shadow: 0 1px 2px #091e4240;
+        resize: horizontal; overflow: auto; width: 560px; min-width: 240px; max-width: 100%; }
+      .dev-card h2 { font-size: 14px; margin: 0 0 8px; }
+      .dev-panel { background: #fff; border-radius: 8px; padding: 12px; flex: 1 1 320px; min-width: 280px; }
+      .dev-panel fieldset { border: 1px solid #dcdfe4; border-radius: 4px; margin: 0 0 12px; }
+      .dev-panel label { display: block; margin: 4px 0; }
+      .dev-panel pre { background: #f7f8f9; padding: 8px; border-radius: 4px; max-height: 260px;
+        overflow: auto; white-space: pre-wrap; word-break: break-all; font-size: 12px; }
+      .dev-panel button { margin: 2px 4px 2px 0; }
+      html.dark-preview body.dev { background: #1d2125; color: #b6c2cf; }
+      html.dark-preview .dev-card, html.dark-preview .dev-panel { background: #22272b; }
+      html.dark-preview .dev-panel pre { background: #161a1d; }
+    </style>
+    <script>
+      // Impede a inicialização automática de section.js (que espera o Trello).
+      window.__NC_DEV__ = true;
+    </script>
+  </head>
+  <body class="dev">
+    <h1 style="font-size: 18px; margin: 0 0 12px">Checklist aninhada — bancada de teste local</h1>
+    <div class="dev-layout">
+      <section class="dev-card" aria-label="Verso do cartão simulado">
+        <h2>Checklist aninhada <small style="font-weight: 400">(arraste a borda direita para estreitar)</small></h2>
+        <div id="app"></div>
+      </section>
+
+      <section class="dev-panel" aria-label="Controles da simulação">
+        <fieldset>
+          <legend>Simulação</legend>
+          <label><input type="checkbox" id="opt-reload" checked /> Recarregar o iframe após cada t.set (como o Trello faz)</label>
+          <label><input type="checkbox" id="opt-fail1" /> Falhar a próxima gravação uma vez (409)</label>
+          <label><input type="checkbox" id="opt-fail2" /> Falhar a próxima gravação duas vezes</label>
+          <label><input type="checkbox" id="opt-readonly" /> Usuário sem permissão de escrita (aplica ao remontar)</label>
+          <label><input type="checkbox" id="opt-dark" /> Tema escuro (data-color-mode="dark")</label>
+        </fieldset>
+        <fieldset>
+          <legend>Ações</legend>
+          <button type="button" id="btn-external">Simular edição de outra pessoa</button>
+          <button type="button" id="btn-fill">Preencher até ~85% do espaço</button>
+          <button type="button" id="btn-invalid">Gravar dados inválidos</button>
+          <button type="button" id="btn-clear">Limpar</button>
+        </fieldset>
+        <p>Selo do cartão (card-badges): <strong id="badge">—</strong></p>
+        <p>Valor salvo em <code>t.set('card','shared','nc')</code>:</p>
+        <pre id="raw">null</pre>
+        <p>Log:</p>
+        <pre id="log" aria-live="off"></pre>
+      </section>
+    </div>
+
+    <script type="module">
+      import { mount } from './js/section.js';
+      import { serialize, deserialize, measure } from './js/storage.js';
+      import { progress } from './js/tree.js';
+
+      const $ = (id) => document.getElementById(id);
+      const DEV_KEY = 'nc:dev:data';
+
+      // Armazenamento "do Trello" em memória (persistido no sessionStorage só para
+      // sobreviver a um F5 durante os testes).
+      const memory = JSON.parse(sessionStorage.getItem(DEV_KEY) || '{}');
+      let failCount = 0;
+      let renderCallback = null;
+
+      function log(msg) {
+        const el = $('log');
+        el.textContent = `${new Date().toLocaleTimeString()} ${msg}\n` + el.textContent.slice(0, 3000);
+      }
+
+      function showRaw() {
+        $('raw').textContent = JSON.stringify(memory.nc ?? null, null, 1);
+        const { done, total } = progress(deserialize(memory.nc).tree);
+        $('badge').textContent = total ? `${done}/${total}${done === total ? ' (verde)' : ''}` : '(sem selo)';
+        sessionStorage.setItem(DEV_KEY, JSON.stringify(memory));
+      }
+
+      let instance = null;
+      let root = document.getElementById('app');
+
+      // Simula o recarregamento do iframe: descarta a instância e um elemento novo
+      // (sem os listeners antigos) recebe a montagem; o estado de UI vem do sessionStorage.
+      function remount() {
+        renderCallback = null;
+        if (instance) instance.destroy();
+        const fresh = document.createElement('div');
+        fresh.id = 'app';
+        root.replaceWith(fresh);
+        root = fresh;
+        instance = mount(createMockT(), root);
+      }
+
+      function afterExternalChange() {
+        showRaw();
+        if ($('opt-reload').checked) {
+          log('pluginData mudou → iframe recarregado');
+          setTimeout(remount, 30);
+        } else if (renderCallback) {
+          renderCallback();
+        }
+      }
+
+      function createMockT() {
+        return {
+          getContext: () => ({ card: 'dev-card', board: 'dev-board' }),
+          memberCanWriteToModel: () => !$('opt-readonly').checked,
+          async get(scope, visibility, key, def) {
+            await new Promise((r) => setTimeout(r, 40));
+            return memory[key] == null ? def : structuredClone(memory[key]);
+          },
+          async set(scope, visibility, key, value) {
+            await new Promise((r) => setTimeout(r, 80));
+            if (failCount > 0) {
+              failCount--;
+              log(`t.set falhou (409 simulado). Restam ${failCount}.`);
+              if (failCount === 0) $('opt-fail1').checked = $('opt-fail2').checked = false;
+              throw new Error('409 Conflict (simulado)');
+            }
+            const size = JSON.stringify({ [key]: value }).length;
+            if (size > 4096) {
+              throw new Error('PluginData length of 4096 characters exceeded.');
+            }
+            memory[key] = structuredClone(value);
+            log(`t.set ok (${size} caracteres)`);
+            afterExternalChange();
+          },
+          async remove(scope, visibility, key) {
+            delete memory[key];
+            log('t.remove ok');
+            afterExternalChange();
+          },
+          render(fn) {
+            renderCallback = fn;
+            fn();
+          },
+          sizeTo() {
+            return Promise.resolve();
+          },
+        };
+      }
+
+      $('opt-fail1').addEventListener('change', (e) => {
+        failCount = e.target.checked ? 1 : 0;
+        $('opt-fail2').checked = false;
+      });
+      $('opt-fail2').addEventListener('change', (e) => {
+        failCount = e.target.checked ? 2 : 0;
+        $('opt-fail1').checked = false;
+      });
+      $('opt-readonly').addEventListener('change', remount);
+      $('opt-dark').addEventListener('change', (e) => {
+        document.documentElement.setAttribute('data-color-mode', e.target.checked ? 'dark' : 'light');
+        document.documentElement.classList.toggle('dark-preview', e.target.checked);
+      });
+
+      $('btn-external').addEventListener('click', () => {
+        const tree = deserialize(memory.nc).tree;
+        tree.push({ id: 'ext' + Math.floor(Math.random() * 1000), text: 'Item adicionado por outra pessoa', checked: false, collapsed: false, children: [] });
+        memory.nc = serialize(tree);
+        log('outra pessoa adicionou um item');
+        afterExternalChange();
+      });
+      $('btn-fill').addEventListener('click', () => {
+        const tree = deserialize(memory.nc).tree;
+        let i = 0;
+        while (measure(tree) < 4096 * 0.85) {
+          tree.push({ id: 'f' + (i++).toString(36), text: 'Item de preenchimento ' + 'x'.repeat(200), checked: false, collapsed: false, children: [] });
+        }
+        if (measure(tree) > 4096) tree.pop();
+        memory.nc = serialize(tree);
+        log('preenchido até ~85%');
+        afterExternalChange();
+      });
+      $('btn-invalid').addEventListener('click', () => {
+        memory.nc = { v: 1, i: [['p', 'Pai marcado com filho pendente', 1, [['c', 'Filho', 0]]], 'lixo', ['p', 'id repetido'], [null, '\u202Etexto com controle']] };
+        log('dados inválidos gravados');
+        afterExternalChange();
+      });
+      $('btn-clear').addEventListener('click', () => {
+        delete memory.nc;
+        sessionStorage.removeItem('nc:ui:dev-card');
+        log('limpo');
+        afterExternalChange();
+      });
+
+      showRaw();
+      instance = mount(createMockT(), root);
+    </script>
+  </body>
+</html>
