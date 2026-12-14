@@ -3,7 +3,34 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as T from '../js/tree.js';
-import { serialize, deserialize, measure, sizeInfo, SIZE_LIMIT, createStore } from '../js/storage.js';
+import {
+  serialize,
+  deserialize,
+  measure,
+  sizeInfo,
+  sanitizeTitle,
+  displayTitle,
+  MAX_TITLE,
+  SIZE_LIMIT,
+  createStore,
+} from '../js/storage.js';
+
+describe('título da checklist', () => {
+  test('serialize/deserialize com título; sem título usa o padrão', () => {
+    const tree = build([['a', 'A']]);
+    const withTitle = serialize(tree, { title: 'Etapas' });
+    assert.deepEqual(withTitle, { v: 1, n: 'Etapas', i: [['a', 'A']] });
+    assert.equal(deserialize(withTitle).title, 'Etapas');
+    assert.equal(displayTitle(deserialize(serialize(tree)).title), 'Checklist aninhada');
+  });
+
+  test('sanitizeTitle limpa controles, limita tamanho e trata o nome padrão como vazio', () => {
+    assert.equal(sanitizeTitle('  A\u0000B  '), 'AB');
+    assert.equal(Array.from(sanitizeTitle('x'.repeat(200))).length, MAX_TITLE);
+    assert.equal(sanitizeTitle('Checklist aninhada'), '');
+    assert.equal(deserialize({ v: 1, n: 42, i: [] }).title, '', 'título inválido é ignorado');
+  });
+});
 
 /* Monta árvore a partir de uma descrição curta: ['id', 'texto', checked?, [filhos]] */
 function build(spec) {
@@ -376,7 +403,7 @@ describe('serialize / deserialize', () => {
   });
 
   test('dados inválidos e versão futura', () => {
-    assert.deepEqual(deserialize(null), { tree: [], ok: true, error: null });
+    assert.deepEqual(deserialize(null), { tree: [], title: '', exists: false, ok: true, error: null });
     assert.equal(deserialize('{não é json').error, 'INVALID');
     assert.equal(deserialize([1, 2]).error, 'INVALID');
     assert.equal(deserialize({ v: 1, i: 'x' }).error, 'INVALID');
@@ -393,10 +420,11 @@ describe('serialize / deserialize', () => {
 });
 
 describe('cálculo de tamanho', () => {
-  test('measure = tamanho do JSON { nc: valor }; árvore vazia = 0', () => {
+  test('measure = tamanho do JSON { nc: valor }, incluindo o título', () => {
     const tree = build([['a', 'A']]);
     assert.equal(measure(tree), JSON.stringify({ nc: serialize(tree) }).length);
-    assert.equal(measure([]), 0);
+    assert.equal(measure([]), JSON.stringify({ nc: { v: 1, i: [] } }).length);
+    assert.equal(measure(tree, { title: 'Nome' }), measure(tree) + ',"n":"Nome"'.length);
   });
 
   test('sizeInfo marca aviso acima de 80% e excesso acima de 100%', () => {
@@ -467,14 +495,45 @@ describe('createStore (com mock de t)', () => {
     assert.equal(t.sets, 0);
   });
 
-  test('sem mudança não grava; árvore vazia remove a chave', async () => {
+  test('sem mudança não grava; árvore vazia mantém a checklist no cartão', async () => {
     const t = mockT({ initial: serialize(build([['a', 'A']])) });
     const store = createStore(t);
     const same = await store.commit((tree) => tree);
     assert.equal(same.changed, false);
     assert.equal(t.sets, 0);
     await store.commit(() => []);
+    assert.deepEqual(t.data.nc, { v: 1, i: [] });
+    assert.equal(deserialize(t.data.nc).exists, true);
+  });
+
+  test('create adiciona checklist vazia só se ainda não existir', async () => {
+    const t = mockT();
+    const store = createStore(t);
+    assert.equal(await store.create(), true);
+    assert.deepEqual(t.data.nc, { v: 1, i: [] });
+    await store.commit((tree) => T.addItem(tree, 'A', { id: 'a' }).tree);
+    assert.equal(await store.create(), false, 'não sobrescreve checklist existente');
+    assert.equal(deserialize(t.data.nc).tree.length, 1);
+  });
+
+  test('setTitle renomeia preservando itens; commit preserva o título', async () => {
+    const t = mockT({ initial: serialize(build([['a', 'A']])) });
+    const store = createStore(t);
+    assert.equal(await store.setTitle('  Etapas do projeto  '), 'Etapas do projeto');
+    await store.commit((tree) => T.toggleItem(tree, 'a', true).tree);
+    const back = deserialize(t.data.nc);
+    assert.equal(back.title, 'Etapas do projeto');
+    assert.equal(back.tree[0].checked, true);
+    await store.setTitle('');
+    assert.equal(deserialize(t.data.nc).title, '', 'vazio volta ao padrão');
+    assert.equal('n' in t.data.nc, false);
+  });
+
+  test('removeAll exclui a checklist do cartão', async () => {
+    const t = mockT({ initial: serialize(build([['a', 'A']])) });
+    await createStore(t).removeAll();
     assert.equal('nc' in t.data, false);
+    assert.equal(deserialize(t.data.nc).exists, false);
   });
 
   test('versão futura bloqueia gravação', async () => {

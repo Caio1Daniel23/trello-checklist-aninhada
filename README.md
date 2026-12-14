@@ -12,7 +12,8 @@ com progresso na frente do cartão e no topo do verso.
 
 | Arquivo | Função |
 | --- | --- |
-| `index.html` + `js/connector.js` | Connector: registra `card-back-section`, `card-badges` e `card-detail-badges` |
+| `index.html` + `js/connector.js` | Connector: registra `card-buttons`, `card-back-section`, `card-badges` e `card-detail-badges` |
+| `rename.html` + `js/rename.js` | Popup "Renomear checklist" |
 | `section.html` + `js/section.js` | Interface da checklist (iframe no verso do cartão) |
 | `js/tree.js` | Regras da árvore (funções puras, sem DOM e sem Trello) |
 | `js/storage.js` | Formato compacto `{v:1,i:[[id,texto,flags,[filhos]]]}`, controle de tamanho, leitura/gravação |
@@ -61,13 +62,19 @@ Nomes de tela e campos conferidos na página oficial
    - **Iframe Connector URL:** `https://SEU-USUARIO.github.io/trello-checklist-aninhada/index.html`
 4. Clique em **Create**. Você será levado ao formulário **Basic Information**
    (lá também é possível enviar um **Icon**; evite fundo transparente).
-5. Abra a área **Capabilities** e ative, pelos botões de alternância, exatamente:
-   - `card-back-section`
-   - `card-badges`
-   - `card-detail-badges`
+5. Abra **Capacidades** (em inglês, *Capabilities*) e ative, pelos botões de alternância, exatamente:
+   - `card-buttons` (**Botões do cartão**): botão para adicionar a checklist a um cartão
+   - `card-back-section` (**Seção do verso do cartão**)
+   - `card-badges` (**Emblemas do cartão**)
+   - `card-detail-badges` (**Emblemas de detalhes do cartão**)
 
-   > A documentação mostra a seção "Capabilities" com o texto "Use the toggles below…";
-   > o rótulo exato da aba não aparece isolado na página, então pode haver pequena diferença de nome.
+   > Na interface em português, os campos do cadastro aparecem como **Nome do app**,
+   > **Área de trabalho**, **E-mail**, **Entrar em contato com o suporte**, **Autor(a)** e
+   > **URL de conector Iframe**. Atenção: essa URL é a do **site publicado**
+   > (`…github.io/…/index.html`), não a página do repositório (`github.com/…`), que o GitHub
+   > não permite abrir dentro do Trello.
+   >
+   > As telas **OAuth 2.0** e **Scopes** não precisam ser preenchidas: o Power-Up não usa a API REST.
 
 ## 3. Ativar o Power-Up no quadro
 
@@ -79,7 +86,8 @@ Nomes de tela e campos conferidos na página oficial
 2. No menu do quadro, abra **Power-Ups** e procure a área de Power-Ups **personalizados/customizados**
    do Workspace (Power-Ups privados não aparecem na busca pública do diretório).
 3. Encontre **Checklist aninhada** e clique em **Adicionar/Ativar**.
-4. Abra um cartão: a seção **Checklist aninhada** aparece no verso.
+4. Abra um cartão e, na área de **Power-Ups** do cartão, clique em **Checklist aninhada**.
+   A seção aparece no verso só nos cartões em que você a adicionar.
 
 ## 4. Como atualizar
 
@@ -118,11 +126,16 @@ de sobrescrever dados.
 
 ## Uso
 
+- **Adicionar a checklist ao cartão**: botão **Checklist aninhada** na área de Power-Ups do
+  cartão (capability `card-buttons`). O botão some depois que a checklist é adicionada.
+- **Renomear ou excluir**: botão **Opções**, à direita do título da seção. "Renomear…" muda o
+  nome só daquele cartão (vazio volta para "Checklist aninhada"); "Excluir checklist…" pede
+  confirmação e remove a checklist e a seção do cartão.
 - **Adicionar item**: botão no fim da lista. Enter cria o próximo item; Esc fecha.
 - **Colar lista**: um item por linha; recuo de 2 espaços ou Tab cria subníveis. Marcadores
   como `-`, `*`, `1.` e `1.2` são removidos (a numeração é automática). Colar várias linhas no
   campo de novo item também funciona.
-- **Teclado** (lista completa em "Atalhos de teclado", na própria seção):
+- **Teclado** (os atalhos funcionam, mas não são exibidos na seção):
   Enter edita/salva · Esc cancela · Tab / Shift+Tab mudam o nível (editando) · ↑/↓ navegam ·
   Alt+↑/↓ movem · Espaço marca/desmarca · Delete exclui (com confirmação).
 

@@ -124,6 +124,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     pasteDraft: '',
     pending: [], // operações ainda não gravadas
     message: null, // { text, tone, until }
+    title: '', // nome personalizado (só para o cálculo de espaço; o Trello exibe o título)
   };
 
   let inflight = 0; // quantas operações do início de `pending` estão sendo gravadas
@@ -166,7 +167,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
 
   els.tree = h('ul', {
     cls: 'nc-tree',
-    attrs: { 'aria-label': 'Checklist aninhada', 'aria-describedby': 'nc-shortcuts-summary' },
+    attrs: { 'aria-label': 'Checklist aninhada', 'aria-describedby': 'nc-tree-help' },
   });
   els.empty = h('p', {
     cls: 'nc-empty',
@@ -211,24 +212,13 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     ]),
   ]);
 
-  const shortcuts = [
-    ['Enter (no texto)', 'editar o item'],
-    ['Enter (editando)', 'salvar e criar um item abaixo'],
-    ['Esc', 'cancelar a edição'],
-    ['Tab / Shift+Tab (editando)', 'virar subitem do item acima / voltar um nível'],
-    ['↑ / ↓', 'ir para o item anterior / seguinte'],
-    ['Alt+↑ / Alt+↓', 'mover o item'],
-    ['Espaço (no texto)', 'marcar ou desmarcar'],
-    ['Delete (no texto)', 'excluir o item'],
-  ];
-  els.shortcuts = h('details', { cls: 'nc-shortcuts' }, [
-    h('summary', { text: 'Atalhos de teclado', attrs: { id: 'nc-shortcuts-summary' } }),
-    h(
-      'ul',
-      {},
-      shortcuts.map(([k, d]) => h('li', {}, [h('kbd', { text: k }), document.createTextNode(` — ${d}`)]))
-    ),
-  ]);
+  // Os atalhos de teclado continuam funcionando, mas não são exibidos na tela.
+  // Para leitores de tela, ficam descritos em texto oculto (nc-tree-help).
+  els.treeHelp = h('span', {
+    cls: 'nc-visually-hidden',
+    text: 'Enter edita o item; Espaço marca ou desmarca; setas para cima e para baixo navegam; Alt com setas move o item; Delete exclui.',
+    attrs: { id: 'nc-tree-help' },
+  });
   els.inputHelp = h('span', {
     cls: 'nc-visually-hidden',
     text: 'Enter salva e cria um item abaixo; Esc cancela; Tab vira subitem; Shift+Tab volta um nível.',
@@ -244,7 +234,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     els.empty,
     els.footer,
     els.paste,
-    els.shortcuts,
+    els.treeHelp,
     els.inputHelp
   );
 
@@ -575,7 +565,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
       els.progressBar.setAttribute('aria-valuenow', String(done));
       els.progressBar.setAttribute('aria-valuetext', `${done} de ${total} itens concluídos (${pct}%)`);
 
-      const size = sizeInfo(state.tree);
+      const size = sizeInfo(state.tree, { title: state.title });
       els.size.hidden = !size.warn;
       els.size.classList.toggle('is-over', size.over);
       els.size.textContent = `Espaço do cartão: ${size.percent}% (limite do Trello: ${size.limit} caracteres)`;
@@ -588,7 +578,6 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
       else els.tree.removeAttribute('aria-busy');
 
       els.footer.hidden = ro;
-      els.shortcuts.hidden = ro;
       els.paste.hidden = ro || !state.pasteOpen;
       els.pasteToggle.setAttribute('aria-expanded', String(state.pasteOpen && !ro));
       if (els.pasteInput.value !== state.pasteDraft) els.pasteInput.value = state.pasteDraft;
@@ -691,7 +680,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
       announce(errorMessage(res.error), res.error.code === T.ERR.BLOCKED ? 'info' : 'error');
       return false;
     }
-    const size = sizeInfo(res.tree);
+    const size = sizeInfo(res.tree, { title: state.title });
     if (size.over) {
       // A mudança não é aplicada: a tela continua como estava.
       announce(
@@ -764,6 +753,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
     }
     if (destroyed) return;
     if (!data.ok) state.readOnly = 'version';
+    state.title = data.title;
     state.tree = T.applyOps(data.tree, state.pending).tree;
     state.loaded = true;
 
@@ -980,7 +970,7 @@ export function mount(t, root, { session = safeSessionStorage() } = {}) {
         const text = T.sanitizeText(e.target.value);
         if (text && text !== state.editing.original) {
           const res = T.setText(state.tree, state.editing.id, text);
-          if (!res.error && !sizeInfo(res.tree).over) {
+          if (!res.error && !sizeInfo(res.tree, { title: state.title }).over) {
             state.tree = res.tree;
             state.editing.original = text;
             queueOp({ type: 'text', id: state.editing.id, text });

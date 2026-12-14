@@ -5,17 +5,35 @@
  * `createStore(t)` é a única parte que depende do objeto `t` do Trello.
  *
  * Formato salvo em t.set('card', 'shared', 'nc', valor):
- *   { v: 1, i: [ [id, texto, flags?, [filhos...]?], ... ] }
+ *   { v: 1, n?: "título", i: [ [id, texto, flags?, [filhos...]?], ... ] }
  *   flags é bitmask: 1 = marcado, 2 = recolhido. Valores finais vazios são omitidos
  *   ([id, texto] = folha desmarcada e expandida) para economizar espaço.
+ *   `n` (opcional) é o nome personalizado da checklist; ausente = DEFAULT_TITLE.
+ *
+ * A checklist "existe" no cartão enquanto a chave existir, mesmo com i: [].
+ * Ela só é retirada do cartão pela ação "Excluir checklist" (t.remove).
  */
 
-import { normalize } from './tree.js';
+import { normalize, sanitizeText } from './tree.js';
 
 export const FORMAT_VERSION = 1;
 export const STORAGE_KEY = 'nc';
 export const SIZE_LIMIT = 4096; // limite do Trello por escopo/visibilidade por cartão
 export const WARN_RATIO = 0.8;
+export const DEFAULT_TITLE = 'Checklist aninhada';
+export const MAX_TITLE = 60;
+
+/** Higieniza o nome da checklist; vazio ou igual ao padrão vira '' (usa o padrão). */
+export function sanitizeTitle(value) {
+  const chars = Array.from(sanitizeText(value));
+  const title = chars.slice(0, MAX_TITLE).join('').trim();
+  return title === DEFAULT_TITLE ? '' : title;
+}
+
+/** Nome a exibir para um título salvo (ou vazio). */
+export function displayTitle(title) {
+  return title || DEFAULT_TITLE;
+}
 
 const FLAG_CHECKED = 1;
 const FLAG_COLLAPSED = 2;
@@ -44,39 +62,47 @@ function decode(entry) {
   };
 }
 
-/** Árvore → objeto compacto versionado. */
-export function serialize(tree) {
-  return { v: FORMAT_VERSION, i: tree.map(encode) };
+/** Árvore (+ título opcional) → objeto compacto versionado. */
+export function serialize(tree, { title = '' } = {}) {
+  const out = { v: FORMAT_VERSION };
+  const clean = sanitizeTitle(title);
+  if (clean) out.n = clean;
+  out.i = tree.map(encode);
+  return out;
 }
 
 /**
- * Valor armazenado → { tree, ok, error }.
- * - null/undefined: árvore vazia (cartão sem checklist).
+ * Valor armazenado → { tree, title, exists, ok, error }.
+ * - null/undefined: exists=false (o cartão não tem checklist).
  * - Versão mais nova que a suportada: ok=false, error='UNSUPPORTED_VERSION'
  *   (a interface entra em somente leitura para não sobrescrever dados).
  * - Estrutura inválida: árvore vazia com error='INVALID'.
  * Sempre passa por `normalize`, que corrige estados inválidos.
  */
 export function deserialize(value) {
+  const result = (extra) => ({ tree: [], title: '', exists: true, ok: true, error: null, ...extra });
   let data = value;
-  if (data == null) return { tree: [], ok: true, error: null };
+  if (data == null) return result({ exists: false });
   if (typeof data === 'string') {
     try {
       data = JSON.parse(data);
     } catch {
-      return { tree: [], ok: true, error: 'INVALID' };
+      return result({ error: 'INVALID' });
     }
   }
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    return { tree: [], ok: true, error: 'INVALID' };
+    return result({ error: 'INVALID' });
   }
   if (typeof data.v === 'number' && data.v > FORMAT_VERSION) {
-    return { tree: [], ok: false, error: 'UNSUPPORTED_VERSION' };
+    return result({ ok: false, error: 'UNSUPPORTED_VERSION' });
   }
   if (data.v !== FORMAT_VERSION || !Array.isArray(data.i)) {
-    return { tree: [], ok: true, error: 'INVALID' };
+    return result({ error: 'INVALID' });
   }
-  return { tree: normalize(data.i.map(decode).filter(Boolean)), ok: true, error: null };
+  return result({
+    tree: normalize(data.i.map(decode).filter(Boolean)),
+    title: typeof data.n === 'string' ? sanitizeTitle(data.n) : '',
+  });
 }
 
 /**
@@ -84,13 +110,15 @@ export function deserialize(value) {
  * Power-Up nesse escopo/visibilidade como um objeto { chave: valor }; por isso a
  * medição inclui a chave (estimativa conservadora).
  */
-export function measure(tree, key = STORAGE_KEY) {
-  if (!tree.length) return 0;
-  return JSON.stringify({ [key]: serialize(tree) }).length;
+export function measure(tree, { key = STORAGE_KEY, title = '' } = {}) {
+  return JSON.stringify({ [key]: serialize(tree, { title }) }).length;
 }
 
-export function sizeInfo(tree, { limit = SIZE_LIMIT, warnRatio = WARN_RATIO, key = STORAGE_KEY } = {}) {
-  const chars = measure(tree, key);
+export function sizeInfo(
+  tree,
+  { limit = SIZE_LIMIT, warnRatio = WARN_RATIO, key = STORAGE_KEY, title = '' } = {}
+) {
+  const chars = measure(tree, { key, title });
   const ratio = chars / limit;
   return {
     chars,
@@ -120,10 +148,15 @@ function isSizeError(err) {
 
 /**
  * Cria o acesso ao armazenamento do cartão.
- *   read()            → { tree, ok, error }
- *   commit(transform) → relê o valor atual, aplica `transform(arvoreAtual)` e grava.
- *                        Se a gravação falhar (ex.: 409), relê e tenta mais uma vez.
- *                        Resolve { tree, changed } ou rejeita com StoreError.
+ *   read()            → { tree, title, exists, ok, error }
+ *   commit(transform) → relê o valor atual, aplica `transform(arvoreAtual)` e grava
+ *                        (preservando o título). Se a gravação falhar (ex.: 409), relê
+ *                        e tenta mais uma vez. Resolve { tree, changed } ou rejeita
+ *                        com StoreError. Uma árvore vazia continua salva (a checklist
+ *                        segue no cartão até ser excluída).
+ *   create()          → adiciona uma checklist vazia ao cartão, se ainda não houver.
+ *   setTitle(título)  → renomeia (relê e preserva os itens).
+ *   removeAll()       → exclui a checklist do cartão (a seção some).
  */
 export function createStore(t, { key = STORAGE_KEY, limit = SIZE_LIMIT } = {}) {
   async function read() {
@@ -145,17 +178,17 @@ export function createStore(t, { key = STORAGE_KEY, limit = SIZE_LIMIT } = {}) {
         throw new StoreError('READ_ONLY', 'Dados em formato mais novo; edição bloqueada.');
       }
       const next = transform(current.tree);
-      const before = JSON.stringify(serialize(current.tree));
-      const after = JSON.stringify(serialize(next));
-      if (before === after) return { tree: next, changed: false };
+      const title = current.title;
+      const before = JSON.stringify(serialize(current.tree, { title }));
+      const after = JSON.stringify(serialize(next, { title }));
+      if (current.exists && before === after) return { tree: next, title, changed: false };
 
-      const size = sizeInfo(next, { limit, key });
+      const size = sizeInfo(next, { limit, key, title });
       if (size.over) throw new StoreError('SIZE', 'Limite de espaço do cartão excedido.');
 
       try {
-        if (next.length) await t.set('card', 'shared', key, serialize(next));
-        else await t.remove('card', 'shared', key);
-        return { tree: next, changed: true };
+        await t.set('card', 'shared', key, serialize(next, { title }));
+        return { tree: next, title, changed: true };
       } catch (err) {
         if (isSizeError(err)) throw new StoreError('SIZE', 'Limite de espaço do cartão excedido.', err);
         lastError = err; // tenta de novo uma vez, relendo o valor atual
@@ -164,5 +197,27 @@ export function createStore(t, { key = STORAGE_KEY, limit = SIZE_LIMIT } = {}) {
     throw new StoreError('SAVE_FAILED', 'Não foi possível salvar.', lastError);
   }
 
-  return { read, commit };
+  async function create() {
+    const current = await read();
+    if (current.exists) return false;
+    await t.set('card', 'shared', key, serialize([]));
+    return true;
+  }
+
+  async function setTitle(newTitle) {
+    const current = await read();
+    if (!current.ok) throw new StoreError('READ_ONLY', 'Dados em formato mais novo; edição bloqueada.');
+    const title = sanitizeTitle(newTitle);
+    if (sizeInfo(current.tree, { limit, key, title }).over) {
+      throw new StoreError('SIZE', 'Limite de espaço do cartão excedido.');
+    }
+    await t.set('card', 'shared', key, serialize(current.tree, { title }));
+    return title;
+  }
+
+  async function removeAll() {
+    await t.remove('card', 'shared', key);
+  }
+
+  return { read, commit, create, setTitle, removeAll };
 }

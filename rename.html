@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Renomear checklist</title>
+    <link rel="stylesheet" href="./css/section.css" />
+    <script src="https://p.trellocdn.com/power-up.min.js"></script>
+  </head>
+  <body>
+    <form id="rename" class="nc nc-rename" novalidate>
+      <label class="nc-paste-label" for="rename-input">Nome da checklist</label>
+      <input id="rename-input" class="nc-input" type="text" maxlength="60" autocomplete="off" required />
+      <p id="rename-msg" class="nc-msg" role="status" aria-live="polite"></p>
+      <div class="nc-paste-actions">
+        <button type="submit" class="nc-btn nc-btn-primary">Salvar</button>
+      </div>
+    </form>
+    <script type="module" src="./js/rename.js"></script>
+  </body>
+</html>
